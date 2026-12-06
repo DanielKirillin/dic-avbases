@@ -126,6 +126,46 @@ for n in NAMES + ["hypatia-delta.txt.gz", "hypatia-exclusions.txt"]:
 upgen = ""
 if os.path.isfile(os.path.join(UP, "generation_time.html")):
     upgen = open(os.path.join(UP, "generation_time.html"), encoding="utf-8", errors="replace").read().strip()
+# ---------- накопительная дельта (07.12.2026) ----------
+# Телефоны обновляют базу только по Wi-Fi и пропускают дни. Дельта «от вчерашней сборки» им не подходит, и они качали
+# фильтры целиком (около 30 МБ на телефон) — после выхода DIC 4.2.1 это съело зеркало в Яндексе. Теперь рядом лежит
+# hypatia-delta-multi.txt.gz: хэши последних MULTI_KEEP сборок, по разделу на сборку («#build <версия>», затем её хэши).
+# Программа с версией have >= oldest берёт разделы новее have и дописывает в свои фильтры; итог сверяется с SHA-256
+# из описания, так что ошибка в дельте не испортит базу — тогда, как раньше, полная загрузка.
+MULTI = "hypatia-delta-multi.txt.gz"
+MULTI_KEEP = 60
+sections = []   # [(версия, [хэши])] от старых к новым
+oldest = None
+pmulti = os.path.join(os.path.dirname(PREV), MULTI) if PREV != "-" else ""
+if prev_ver and pm and os.path.isfile(pm):
+    try:
+        oldest = (json.load(open(pm, encoding="utf-8")).get("delta_multi") or {}).get("oldest")
+    except Exception:
+        oldest = None
+if prev_ver and pmulti and os.path.isfile(pmulti) and oldest:
+    with gzip.open(pmulti, "rt", encoding="ascii", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if line.startswith("#build "):
+                sections.append((line[7:].strip(), []))
+            elif line and sections and ok(line):
+                sections[-1][1].append(line)
+else:
+    oldest = prev_ver   # первая накопительная: годится тем, у кого вчерашняя сборка (как обычная дельта)
+if prev_ver is None or removed > 0:
+    sections, oldest = [], ver   # исключения убрали хэши — дописыванием не передать, старым версиям только полная загрузка
+else:
+    sections.append((ver, added))
+    if len(sections) > MULTI_KEEP:
+        oldest = sections[-MULTI_KEEP - 1][0]   # самая новая из выброшенных: от неё и новее разделов хватает
+        sections = sections[-MULTI_KEEP:]
+with gzip.open(os.path.join(OUT, MULTI), "wt", encoding="ascii", compresslevel=9) as fh:
+    for v, hs in sections:
+        fh.write("#build " + v + "\n")
+        for h in hs:
+            fh.write(h + "\n")
+files[MULTI] = {"size": os.path.getsize(os.path.join(OUT, MULTI)), "sha256": sha(os.path.join(OUT, MULTI))}
+
 manifest = {
     "format": 1,
     "version": ver,
@@ -133,6 +173,7 @@ manifest = {
     "files": files,
     "delta": {"from": prev_ver, "file": "hypatia-delta.txt.gz", "count": len(added)},
     "full_required": prev_ver is None or removed > 0,
+    "delta_multi": {"file": MULTI, "oldest": oldest, "builds": len(sections), "count": sum(len(hs) for _, hs in sections)},
     "hashes_total": len(allh),
     "excluded": len(excl),
     "upstream": {"generation_time": upgen, "merge": merge},

@@ -48,6 +48,8 @@ jobs:
         run: |
           mkdir -p "$W/prev" "$W/upstream"
           gh release download hypatia-dic -R "${{ github.repository }}" -p all_hashes.txt.gz -p manifest.json -D "$W/prev" --clobber || echo "прошлой сборки нет"
+          # 07.12 накопительная дельта (finish.py): прошлая нужна, чтобы дописать к ней сегодняшнюю; её может не быть — не ошибка
+          gh release download hypatia-dic -R "${{ github.repository }}" -p hypatia-delta-multi.txt.gz -D "$W/prev" --clobber || echo "накопительной дельты ещё нет"
           H=https://maintainteam.github.io/HypatiaDatabases/
           for f in hypatia-md5-bloom.bin hypatia-sha1-bloom.bin hypatia-sha256-bloom.bin hypatia-domains-bloom.bin generation_time.html; do
             curl -fsSL --retry 3 -o "$W/upstream/$f" "$H$f" || echo "их $f не скачался"
@@ -72,7 +74,7 @@ jobs:
           export GNUPGHOME="$(mktemp -d)"
           echo "$KEY" | gpg --batch --import
           cd "$W/out"
-          for f in hypatia-*-bloom.bin hypatia-delta.txt.gz hypatia-exclusions.txt manifest.json; do
+          for f in hypatia-*-bloom.bin hypatia-delta.txt.gz hypatia-delta-multi.txt.gz hypatia-exclusions.txt manifest.json; do
             gpg --batch --yes --detach-sign -o "$f.sig" "$f"
           done
           ls -la
