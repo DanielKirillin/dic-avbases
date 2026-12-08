@@ -59,6 +59,17 @@ jobs:
           python3 scripts/ext_lists.py out/ext || echo "ext: ошибка, в зеркале остаются прежние копии"
           date -u +"%Y-%m-%d %H:%M UTC" > out/updated.txt
           echo "файлов: $(find out -type f | wc -l), объём: $(du -sh out | cut -f1)"
+      - name: Залить в GitFlic
+        # 08.12 (Даниил: «GitFlic»): бесплатное российское зеркало, первый источник для программ. Сбой не мешает Яндексу.
+        continue-on-error: true
+        env:
+          GF_KEY: ${{ secrets.GITFLIC_SSH_KEY }}
+        run: |
+          if [ -z "$GF_KEY" ]; then echo "нет ключа GitFlic — пропускаю"; exit 0; fi
+          mkdir -p ~/.ssh && echo "$GF_KEY" > ~/.ssh/gitflic && chmod 600 ~/.ssh/gitflic
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/gitflic -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          rm -rf gf && cp -r out gf
+          python3 scripts/gitflic_push.py gf git@gitflic.ru:daniilkirillin/dic-avbases.git
       - name: Залить в Яндекс Облако
         env:
           RCLONE_CONFIG_YC_TYPE: s3
