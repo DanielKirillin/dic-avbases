@@ -2,7 +2,7 @@
 """Заливка зеркала баз в GitFlic (решение Даниила 08.12: порядок GitFlic -> Яндекс -> GitHub).
 
 Ветка master без истории: каждый раз новая, force-push, чтобы ежедневные фильтры не раздували репозиторий (лимит 4 ГБ).
-Лимит GitFlic — 100 МБ на коммит, поэтому файлы раскладываются по нескольким коммитам до 90 МБ.
+Лимит GitFlic — 100 МБ на одну отправку, поэтому файлы раскладываются по коммитам до 90 МБ и отправляются по одному.
 Установщики ПК (*.exe) сюда не идут: 600 МБ, остаются на GitHub/Яндексе.
 Файлы доступны по https://gitflic.ru/project/daniilkirillin/dic-avbases/blob/raw?file=<путь>
 """
@@ -44,4 +44,8 @@ for i, b in enumerate(batches, 1):
         git("add", "--", *b[k:k + 200])
     git("commit", "-qm", f"зеркало баз, часть {i}/{len(batches)}")
 print(f"файлов {len(files)}, коммитов {len(batches)}, {sum(s for _, s in files) / 1e6:.0f} МБ")
-git("push", "-f", REPO, "master")
+# лимит GitFlic — 100 МБ на одну отправку (pack), поэтому коммиты уходят по одному: первый с -f, дальше дописываются
+shas = subprocess.run(["git", "-C", SRC, "rev-list", "--reverse", "master"], check=True, capture_output=True, text=True).stdout.split()
+for i, sha in enumerate(shas):
+    git("push", *(["-f"] if i == 0 else []), REPO, f"{sha}:refs/heads/master")
+    print(f"отправлено {i + 1}/{len(shas)}", flush=True)
