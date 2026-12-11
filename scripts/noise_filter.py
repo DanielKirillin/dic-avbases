@@ -23,7 +23,7 @@ ucoz.ru narod.ru square.site webflow.io mystrikingly.com carrd.co linktr.ee form
 storage.googleapis.com s3.amazonaws.com amazonaws.com cloudfront.net azurewebsites.net windows.net r2.dev ipfs.io dweb.link cutt.ly
 clck.ru vk.cc t.me telegra.ph notion.site googleusercontent.com appspot.com firebaseio.com duckdns.org no-ip.org ddns.net is.gd
 ow.ly rebrand.ly shorturl.at rb.gy surl.li qrco.de github.com raw.githubusercontent.com dropbox.com discord.com cdn.discordapp.com
-storage.yandexcloud.net website.yandexcloud.net firebasestorage.googleapis.com storage.cloud.google.com s3.timeweb.cloud filesusr.com
+gitflic.ru storage.yandexcloud.net website.yandexcloud.net firebasestorage.googleapis.com storage.cloud.google.com s3.timeweb.cloud filesusr.com
 u.to infura-ipfs.io cloudflare-ipfs.com arweave.net gravatar.com getpocket.com pastebin.com tilda.cc medium.com yandexcloud.net googleapis.com
 away.vk.com l.instagram.com l.facebook.com lm.facebook.com out.reddit.com""".split())
 
