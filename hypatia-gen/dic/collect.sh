@@ -83,6 +83,36 @@ curl -fsSL --retry 3 -o "$RAW/signature-base.loki" https://raw.githubusercontent
   fi | tr -d '\r' | grep -oE '^[0-9a-fA-F]{64}' > "$RAW/malware_bazaar.sha256"
   [ -s "$RAW/malware_bazaar.sha256" ] ) && note "MalwareBazaar: ок ($(wc -l < "$RAW/malware_bazaar.sha256"))" || note "MalwareBazaar: НЕ ПОЛУЧИЛОСЬ"
 
+# --- MalwareBazaar: отозванные (11.12.2026, Даниил: «сверка по выгрузке») ---
+# abuse.ch снимает ложные срабатывания из выгрузки (08.09.2026 — разом ~23 тыс.), а наша база копит хэши навсегда.
+# Помним всё, что когда-либо брали из MalwareBazaar (mb_seen), и в полную выгрузку считаем «было, а теперь нет» — это
+# отозванные (mb_revoked), они уходят в исключения. Вернулся в выгрузку — снова не исключение. В остальные дни берём
+# прошлый mb_revoked из выпуска. Защита: полная выгрузка не скачалась или «пропало» больше 10 % — список не меняем.
+# Отозванное до первого запуска этим способом не найти (его уже не было в выгрузке, когда мы начали помнить).
+( set -e
+  OUTD="$W/out"; mkdir -p "$OUTD"
+  : > "$VAR/mb_seen.prev"; : > "$VAR/mb_revoked.prev"
+  gh release download hypatia-dic -R "$REPO" -p mb_seen.txt.gz -D "$VAR" --clobber 2>/dev/null     && gunzip -c "$VAR/mb_seen.txt.gz" > "$VAR/mb_seen.prev" || true
+  gh release download hypatia-dic -R "$REPO" -p mb_revoked.txt.gz -D "$VAR" --clobber 2>/dev/null     && gunzip -c "$VAR/mb_revoked.txt.gz" > "$VAR/mb_revoked.prev" || true
+  tr 'A-F' 'a-f' < "$RAW/malware_bazaar.sha256" | sort -u > "$VAR/mb_today" 2>/dev/null || : > "$VAR/mb_today"
+  sort -u "$VAR/mb_seen.prev" "$VAR/mb_today" > "$VAR/mb_seen.new"
+  cp "$VAR/mb_revoked.prev" "$VAR/mb_revoked.new"
+  if [ "$FULL" = "1" ] && [ -s "$VAR/mb_today" ]; then
+    comm -23 "$VAR/mb_seen.new" "$VAR/mb_today" > "$VAR/mb_gone"
+    SEEN=$(wc -l < "$VAR/mb_seen.new"); GONE=$(wc -l < "$VAR/mb_gone")
+    if [ "$GONE" -le $((SEEN / 10)) ]; then
+      cp "$VAR/mb_gone" "$VAR/mb_revoked.new"
+      note "MalwareBazaar отозвал: $GONE (было $(wc -l < "$VAR/mb_revoked.prev"))"
+    else
+      note "MalwareBazaar: «пропало» $GONE из $SEEN — похоже на сбой выгрузки, список отозванных не меняю"
+    fi
+  fi
+  gzip -9 -c "$VAR/mb_seen.new" > "$OUTD/mb_seen.txt.gz"
+  gzip -9 -c "$VAR/mb_revoked.new" > "$OUTD/mb_revoked.txt.gz"
+  { echo "# MalwareBazaar убрал эти образцы из выгрузки (ложные срабатывания) — collect.sh, сверка по полной выгрузке"
+    sed 's/$/:MalwareBazaar отозвал/' "$VAR/mb_revoked.new"; } > "$EXC/abusech-revoked.txt"
+  true ) && note "MalwareBazaar, отозванные: в исключениях $(grep -vc '^#' "$EXC/abusech-revoked.txt" 2>/dev/null || true)"   || note "MalwareBazaar, отозванные: НЕ ПОЛУЧИЛОСЬ (исключения прежние)"
+
 # --- Stalkerware ---
 ( set -e
   curl -fsSL --retry 3 -o "$VAR/stalkerware.csv" https://raw.githubusercontent.com/AssoEchap/stalkerware-indicators/refs/heads/master/samples.csv
