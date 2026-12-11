@@ -3,16 +3,50 @@
 
 Ветка master без истории: каждый раз новая, force-push, чтобы ежедневные фильтры не раздували репозиторий (лимит 4 ГБ).
 Лимит GitFlic — 100 МБ на одну отправку, поэтому файлы раскладываются по коммитам до 90 МБ и отправляются по одному.
-Установщики ПК (*.exe) сюда не идут: 600 МБ, остаются на GitHub/Яндексе.
+Установщик ПК (600 МБ) режется на части по 85 МБ (11.12, Даниил: «везде GitFlic первым… реши, как это обойти»):
+  pc-app/parts/<файл>.001, .002, … и pc-app/parts/<файл>.json — {file, size, sha256, parts: [{name, size, sha256}]}.
+Собирают их загрузчик с сайта (DICAntivirus_Setup_Web.exe) и обновление программы; итог сверяется с подписанным
+dic_pc_update.json. Дубликат pc-app/DICAntivirus_Setup.exe не кладём. Прочие файлы > 90 МБ (модуль Атома) — пропуск.
 Файлы доступны по https://gitflic.ru/project/daniilkirillin/dic-avbases/blob/raw?file=<путь>
 """
-import os, subprocess, sys
+import hashlib, json, os, subprocess, sys
 
 SRC, REPO = sys.argv[1], sys.argv[2]
 LIMIT = 90 * 1024 * 1024
 
 def git(*a):
     subprocess.run(["git", "-C", SRC, *a], check=True)
+
+PART = 85 * 1024 * 1024
+
+
+def split_installer(full, rel):
+    """pc-app/X.exe -> pc-app/parts/X.exe.NNN + X.exe.json; исходный файл удаляется."""
+    d = os.path.join(SRC, "pc-app", "parts"); os.makedirs(d, exist_ok=True)
+    name = os.path.basename(full); whole = hashlib.sha256(); parts = []
+    with open(full, "rb") as f:
+        i = 0
+        while True:
+            chunk = f.read(PART)
+            if not chunk: break
+            i += 1; whole.update(chunk)
+            pn = f"{name}.{i:03d}"
+            with open(os.path.join(d, pn), "wb") as o: o.write(chunk)
+            parts.append({"name": pn, "size": len(chunk), "sha256": hashlib.sha256(chunk).hexdigest()})
+    size = os.path.getsize(full); os.remove(full)
+    json.dump({"file": name, "size": size, "sha256": whole.hexdigest(), "parts": parts},
+              open(os.path.join(d, name + ".json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print(f"установщик {rel}: {len(parts)} частей по {PART >> 20} МБ")
+
+
+pcapp = os.path.join(SRC, "pc-app")
+if os.path.isdir(pcapp):
+    dup = os.path.join(pcapp, "DICAntivirus_Setup.exe")
+    if os.path.exists(dup): os.remove(dup)          # тот же файл, что и версия — второй раз не кладём
+    for n in os.listdir(pcapp):
+        f = os.path.join(pcapp, n)
+        if n.startswith("DICAntivirus_Setup_") and n.endswith(".exe") and os.path.getsize(f) > LIMIT:
+            split_installer(f, "pc-app/" + n)
 
 files = []
 for root, dirs, names in os.walk(SRC):
@@ -21,7 +55,7 @@ for root, dirs, names in os.walk(SRC):
         full = os.path.join(root, n)
         p = os.path.relpath(full, SRC).replace("\\", "/")
         s = os.path.getsize(full)
-        if p.endswith(".exe") or s > LIMIT:
+        if s > LIMIT:
             print("не для GitFlic, пропускаю:", p, s // 1048576, "МБ")
             os.remove(full)
             continue
