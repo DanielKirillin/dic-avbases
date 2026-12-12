@@ -145,7 +145,8 @@ if base:
             prev = int(json.loads(r.read().decode("utf-8"))["total_bytes"])
     except Exception:
         prev = None
-total = (prev if prev is not None else (sum(sz for _, sz in files) if base else 0)) + new_bytes
+# без прошлого счётчика за начало — то, что уже лежит на GitFlic (файлы с теми же отпечатками), иначе новое считалось бы дважды (13.12)
+total = (prev if prev is not None else sum(sz for (p, sz), oid in zip(files, ids) if oid in old_ids)) + new_bytes
 os.makedirs(os.path.join(SRC, ".mirror"), exist_ok=True)
 json.dump({"total_bytes": total, "this_run_bytes": new_bytes, "warn_bytes": WARN, "limit_bytes": 4_000_000_000,
            "updated": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())},
