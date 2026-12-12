@@ -84,11 +84,19 @@ print(f"файлов {len(files)}, коммитов {len(batches)}, {sum(s for _
 # Теперь: (1) забираем вершину нынешнего master (--depth=1) — неизменившиеся файлы git больше не шлёт, уходят только новые;
 # (2) коммиты копятся в отдельной ветке sync-tmp; (3) master переключается на готовую вершину одним шагом в самом конце —
 # сбой посередине больше не оставляет зеркало наполовину пустым; (4) sync-tmp удаляется.
-try:
-    subprocess.run(["git", "-C", SRC, "fetch", "-q", "--depth=1", REPO, "master"], check=True, timeout=1800)
-    print("с GitFlic взята нынешняя вершина master — отправятся только изменившиеся файлы", flush=True)
-except Exception as e:
-    print("вершину master с GitFlic взять не удалось (пустой репозиторий?) — шлём всё:", e, flush=True)
+# 12.12 (второй прогон): полная вершина — 1,2 ГБ, GitFlic отдаёт ~0,3 МБ/с, fetch не уложился в 30 мин. Берём только коммит и деревья
+# (--filter=blob:none, килобайты): git по ним знает, какие файлы уже лежат на GitFlic, и не шлёт их. Содержимое для этого не нужно.
+has_master = bool(subprocess.run(["git", "ls-remote", REPO, "refs/heads/master"], capture_output=True, text=True, timeout=300).stdout.strip())
+if has_master:
+    try:
+        subprocess.run(["git", "-C", SRC, "fetch", "-q", "--depth=1", "--filter=blob:none", REPO, "master"], check=True, timeout=900)
+        print("с GitFlic взят список нынешних файлов — отправятся только изменившиеся", flush=True)
+    except Exception as e:
+        # Слать всё заново нельзя: GitFlic старое не удаляет, три таких запуска — и снова 4 ГБ. master не тронут — зеркало целое, но вчерашнее.
+        print("список файлов с GitFlic взять не удалось — этот запуск пропускаем, зеркало остаётся прежним:", e, flush=True)
+        sys.exit(1)
+else:
+    print("на GitFlic ещё нет master — первая заливка, шлём всё", flush=True)
 shas = subprocess.run(["git", "-C", SRC, "rev-list", "--reverse", "master"], check=True, capture_output=True, text=True).stdout.split()
 TMP = "refs/heads/sync-tmp"
 for i, sha in enumerate(shas):
