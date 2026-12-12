@@ -69,8 +69,12 @@ jobs:
           if [ -z "$GF_KEY" ]; then echo "нет ключа GitFlic — пропускаю"; exit 0; fi
           mkdir -p ~/.ssh && echo "$GF_KEY" > ~/.ssh/gitflic && chmod 600 ~/.ssh/gitflic
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/gitflic -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-          rm -rf gf && cp -r out gf
-          python3 scripts/gitflic_push.py gf git@gitflic.ru:daniilkirillin/dic-avbases.git
+          # 13.12: базы — в dic-avbases, установщик ПК (600 МБ на выпуск) — в отдельный dic-pc-app (свой лимит 4 ГБ)
+          rm -rf gf gfpc && cp -r out gf && mkdir -p gfpc/pc-app && cp out/pc-app/DICAntivirus_Setup_*.exe gfpc/pc-app/ 2>/dev/null || true
+          rc=0
+          GF_MODE=bases python3 scripts/gitflic_push.py gf git@gitflic.ru:daniilkirillin/dic-avbases.git || rc=1
+          GF_MODE=installer python3 scripts/gitflic_push.py gfpc git@gitflic.ru:daniilkirillin/dic-pc-app.git || rc=1
+          exit $rc
       - name: Залить в Яндекс Облако
         env:
           RCLONE_CONFIG_YC_TYPE: s3

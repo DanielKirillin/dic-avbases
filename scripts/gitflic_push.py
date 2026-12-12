@@ -39,16 +39,32 @@ def split_installer(full, rel):
     print(f"установщик {rel}: {len(parts)} частей по {PART >> 20} МБ")
 
 
+# 13.12 (Даниил: «Отдельный проект»): установщик ПК (600 МБ на выпуск) — в своём проекте GitFlic dic-pc-app, базы — в dic-avbases.
+# GitFlic старое не удаляет: раньше каждый выпуск съедал 600 МБ общего лимита 4 ГБ; теперь установщики забивают только свой проект
+# (~6 выпусков, потом пересоздать по письму счётчика), а базы для телефонов растут медленно.
+#   GF_MODE=bases     — всё, кроме установщиков (описание pc-app/dic_pc_update.json остаётся здесь);
+#   GF_MODE=installer — только pc-app/DICAntivirus_Setup_<версия>.exe, порезанный на части (pc-app/parts/…).
+MODE = os.environ.get("GF_MODE", "bases")
 pcapp = os.path.join(SRC, "pc-app")
-if os.path.isdir(pcapp):
-    dup = os.path.join(pcapp, "DICAntivirus_Setup.exe")
-    if os.path.exists(dup): os.remove(dup)          # тот же файл, что и версия — второй раз не кладём
+if MODE == "installer":
+    for root, dirs, names in os.walk(SRC, topdown=False):
+        for n in names:
+            f = os.path.join(root, n)
+            if not (os.path.dirname(f) == pcapp and n.startswith("DICAntivirus_Setup_") and n.endswith(".exe")):
+                os.remove(f)
+        for d in dirs:
+            dd = os.path.join(root, d)
+            if d != ".git" and not os.listdir(dd): os.rmdir(dd)
+    if os.path.isdir(pcapp):
+        for n in os.listdir(pcapp):
+            split_installer(os.path.join(pcapp, n), "pc-app/" + n)
+elif os.path.isdir(pcapp):
     for n in os.listdir(pcapp):
-        f = os.path.join(pcapp, n)
-        if n.startswith("DICAntivirus_Setup_") and n.endswith(".exe") and os.path.getsize(f) > LIMIT:
-            split_installer(f, "pc-app/" + n)
+        if n.startswith("DICAntivirus_Setup") and n.endswith(".exe"):
+            os.remove(os.path.join(pcapp, n))            # установщики — в dic-pc-app; сайт и Яндекс берут их из out/, не отсюда
 
-RAW = os.environ.get("GF_RAW", "https://gitflic.ru/project/daniilkirillin/dic-avbases/blob/raw?file=")   # GF_RAW — для проверки
+PROJ = REPO.rsplit(":", 1)[-1].removesuffix(".git")         # daniilkirillin/dic-avbases | daniilkirillin/dic-pc-app
+RAW = os.environ.get("GF_RAW", f"https://gitflic.ru/project/{PROJ}/blob/raw?file=")   # GF_RAW — для проверки
 STATE = ".mirror/state.json"                       # счётчик залитого объёма — лежит в самом зеркале
 WARN = int(float(os.environ.get("GF_WARN_GB", "3.3")) * 1e9)   # лимит GitFlic 4 ГБ; предупреждаем заранее
 FAILSAFE = "зеркало временно пустое: заливка не прошла"
@@ -60,6 +76,7 @@ def out(*a):
 
 
 def status(msg):
+    msg = f"[{PROJ.split('/')[-1]}] {msg}"
     print(msg, flush=True)
     with open(STATUS, "a", encoding="utf-8") as f:
         f.write(msg + "\n")
