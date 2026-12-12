@@ -9,7 +9,7 @@
 dic_pc_update.json. Дубликат pc-app/DICAntivirus_Setup.exe не кладём. Прочие файлы > 90 МБ (модуль Атома) — пропуск.
 Файлы доступны по https://gitflic.ru/project/daniilkirillin/dic-avbases/blob/raw?file=<путь>
 """
-import hashlib, json, os, subprocess, sys
+import hashlib, json, os, subprocess, sys, time, urllib.request
 
 SRC, REPO = sys.argv[1], sys.argv[2]
 LIMIT = int(os.environ.get("GF_LIMIT_MB", "90")) * 1024 * 1024   # GF_LIMIT_MB — только для проверки на малых файлах
@@ -48,6 +48,23 @@ if os.path.isdir(pcapp):
         if n.startswith("DICAntivirus_Setup_") and n.endswith(".exe") and os.path.getsize(f) > LIMIT:
             split_installer(f, "pc-app/" + n)
 
+RAW = os.environ.get("GF_RAW", "https://gitflic.ru/project/daniilkirillin/dic-avbases/blob/raw?file=")   # GF_RAW — для проверки
+STATE = ".mirror/state.json"                       # счётчик залитого объёма — лежит в самом зеркале
+WARN = int(float(os.environ.get("GF_WARN_GB", "3.3")) * 1e9)   # лимит GitFlic 4 ГБ; предупреждаем заранее
+FAILSAFE = "зеркало временно пустое: заливка не прошла"
+STATUS = os.environ.get("GF_STATUS", "gf_status.txt")          # для шага «Проверить GitFlic» в mirror-sync
+
+
+def out(*a):
+    return subprocess.run(["git", "-C", SRC, *a], check=True, capture_output=True, text=True).stdout
+
+
+def status(msg):
+    print(msg, flush=True)
+    with open(STATUS, "a", encoding="utf-8") as f:
+        f.write(msg + "\n")
+
+
 files = []
 for root, dirs, names in os.walk(SRC):
     dirs[:] = [d for d in dirs if d != ".git"]
@@ -62,6 +79,63 @@ for root, dirs, names in os.walk(SRC):
         files.append((p, s))
 files.sort()
 
+git("init", "-q", "-b", "master")
+git("config", "user.name", "DIC mirror"); git("config", "user.email", "mirror@dicplay.local")
+git("config", "core.autocrlf", "false")
+
+# 12.12 — почему раньше каждый запуск слал все ~1,2 ГБ и за 4 дня забил 4 ГБ (GitFlic старое не удаляет): git пропускает только то, что есть
+# в ПРЯМОМ родителе нового коммита. Поэтому: (1) с GitFlic берём вершину master без содержимого файлов (--filter=blob:none, килобайты);
+# (2) каждый новый коммит — полный набор поверх неё (read-tree + write-tree --missing-ok + commit-tree) → уходят только изменившиеся файлы
+# (проверено на GitFlic: повтор без изменений — 1,5 мин, объём не вырос); (3) коммиты копятся в ветке sync-tmp, master переключается
+# одним шагом в конце; (4) GitFlic не ответил — запуск пропускаем, всё заново не шлём.
+try:
+    lr = subprocess.run(["git", "ls-remote", REPO, "refs/heads/master"], capture_output=True, text=True, timeout=300)
+except Exception as e:
+    lr = None; print("GitFlic не ответил:", e, flush=True)
+if lr is None or lr.returncode != 0:
+    status("GitFlic недоступен — запуск пропущен, зеркало осталось прежним " + (lr.stderr.strip()[-200:] if lr else ""))
+    sys.exit(1)
+base = None                                        # полный коммит, поверх которого строим (не «пустой» аварийный)
+if lr.stdout.strip():
+    try:
+        subprocess.run(["git", "-C", SRC, "fetch", "-q", "--depth=2", "--filter=blob:none", REPO, "master"], check=True, timeout=900)
+        base = out("rev-parse", "FETCH_HEAD").strip()
+        if out("log", "-1", "--format=%s", base).strip() == FAILSAFE:
+            # прошлый запуск оставил аварийный «пустой» коммит — строим поверх полного под ним, иначе git пошлёт всё заново
+            parents = out("log", "-1", "--format=%P", base).split()
+            base = parents[0] if parents else None
+            print("на GitFlic аварийный пустой коммит — строим поверх прежнего полного", flush=True)
+        print("с GitFlic взята вершина master — отправятся только изменившиеся файлы", flush=True)
+    except Exception as e:
+        status(f"вершину master с GitFlic взять не удалось — запуск пропущен, зеркало осталось прежним: {e}")
+        sys.exit(1)
+else:
+    print("на GitFlic ещё нет master — первая заливка, шлём всё", flush=True)
+
+# Счётчик объёма: сколько байт новых файлов уходит в этот раз (по отпечаткам git против дерева вершины). GitFlic хранит сжатое,
+# так что счёт с запасом. Без прошлого счётчика (новый проект) за начало берём весь нынешний набор.
+old_ids = set()
+if base:
+    for line in out("ls-tree", "-r", base).splitlines():
+        old_ids.add(line.split()[2])
+ids = subprocess.run(["git", "-C", SRC, "hash-object", "--stdin-paths"], input="\n".join(p for p, _ in files),
+                     check=True, capture_output=True, text=True).stdout.split()
+new_bytes = sum(sz for (p, sz), oid in zip(files, ids) if oid not in old_ids)
+prev = None
+if base:
+    try:
+        with urllib.request.urlopen(RAW + STATE + "&t=" + str(int(time.time())), timeout=60) as r:
+            prev = int(json.loads(r.read().decode("utf-8"))["total_bytes"])
+    except Exception:
+        prev = None
+total = (prev if prev is not None else (sum(sz for _, sz in files) if base else 0)) + new_bytes
+os.makedirs(os.path.join(SRC, ".mirror"), exist_ok=True)
+json.dump({"total_bytes": total, "this_run_bytes": new_bytes, "warn_bytes": WARN, "limit_bytes": 4_000_000_000,
+           "updated": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())},
+          open(os.path.join(SRC, STATE), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+files.append((STATE, os.path.getsize(os.path.join(SRC, STATE))))
+print(f"новых данных в этот раз: {new_bytes / 1e6:.1f} МБ; всего залито в проект (оценка): {total / 1e9:.2f} ГБ из 4", flush=True)
+
 batches, cur, size = [], [], 0
 for p, s in files:
     if cur and size + s > LIMIT:
@@ -70,40 +144,6 @@ for p, s in files:
 if cur:
     batches.append(cur)
 
-git("init", "-q", "-b", "master")
-git("config", "user.name", "DIC mirror"); git("config", "user.email", "mirror@dicplay.local")
-git("config", "core.autocrlf", "false")
-
-# 12.12 — почему раньше каждый запуск слал все ~1,2 ГБ: история создавалась с нуля (без связи с тем, что уже на GitFlic), а git пропускает
-# только то, что достижимо от предка новых коммитов. Проверено на самом GitFlic: коммит с тем же деревом, но без родителя — 132 объекта;
-# тот же коммит с родителем = вершина GitFlic — 1 объект, 160 байт. GitFlic старое не удаляет → 4 ГБ за 4 дня.
-# Теперь: (1) с GitFlic берём вершину master без содержимого файлов (--filter=blob:none, килобайты; полная — 1,2 ГБ при ~0,3 МБ/с);
-# (2) новые коммиты продолжают эту историю → уходят только изменившиеся файлы; (3) коммиты копятся в ветке sync-tmp, master
-# переключается одним шагом в конце (сбой посередине не оставляет зеркало пустым); (4) GitFlic не ответил — запуск пропускаем,
-# всё заново не шлём. Дерево каждого коммита собирается с пустого индекса, так что исчезнувшие файлы (старые части) с GitFlic уходят.
-try:
-    lr = subprocess.run(["git", "ls-remote", REPO, "refs/heads/master"], capture_output=True, text=True, timeout=300)
-except Exception as e:
-    lr = None; print("GitFlic не ответил:", e, flush=True)
-if lr is None or lr.returncode != 0:
-    print("GitFlic недоступен — этот запуск пропускаем, зеркало остаётся прежним", (lr.stderr.strip()[-200:] if lr else ""), flush=True)
-    sys.exit(1)
-base = None
-if lr.stdout.strip():
-    try:
-        subprocess.run(["git", "-C", SRC, "fetch", "-q", "--depth=1", "--filter=blob:none", REPO, "master"], check=True, timeout=900)
-        base = subprocess.run(["git", "-C", SRC, "rev-parse", "FETCH_HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-        git("update-ref", "refs/heads/master", base)        # новые коммиты — потомки вершины GitFlic; индекс остаётся пустым
-        print("с GitFlic взята вершина master — отправятся только изменившиеся файлы", flush=True)
-    except Exception as e:
-        print("вершину master с GitFlic взять не удалось — этот запуск пропускаем, зеркало остаётся прежним:", e, flush=True)
-        sys.exit(1)
-else:
-    print("на GitFlic ещё нет master — первая заливка, шлём всё", flush=True)
-
-# Каждый коммит — ПОЛНЫЙ набор: дерево вершины GitFlic + уже залитые части с изменениями. git сравнивает новый коммит только с прямым
-# родителем; если в родителе нет файлов следующих частей, он шлёт их заново (12.12: изменился 1 файл из 116, а ушло ~0,8 ГБ).
-# Содержимого старых файлов у нас нет (blob:none) — поэтому read-tree / write-tree --missing-ok и commit-tree вручную.
 if base:
     git("read-tree", base)
 keep = {p for p, _ in files}
@@ -112,24 +152,41 @@ for i, b in enumerate(batches, 1):
     for k in range(0, len(b), 200):
         git("add", "--", *b[k:k + 200])
     if i == len(batches):   # в последней части — убрать то, чего в новом наборе нет (старые части установщика и т.п.)
-        gone = [p for p in subprocess.run(["git", "-C", SRC, "ls-files"], check=True, capture_output=True, text=True).stdout.splitlines() if p not in keep]
+        gone = [p for p in out("ls-files").splitlines() if p not in keep]
         for k in range(0, len(gone), 200):
             git("rm", "-q", "--cached", "--", *gone[k:k + 200])
         if gone: print("убрано с GitFlic:", len(gone), "файлов", flush=True)
-    tree = subprocess.run(["git", "-C", SRC, "write-tree", "--missing-ok"], check=True, capture_output=True, text=True).stdout.strip()
-    parent = subprocess.run(["git", "-C", SRC, "commit-tree", tree, *(["-p", parent] if parent else []), "-m", f"зеркало баз, часть {i}/{len(batches)}"],
-                            check=True, capture_output=True, text=True).stdout.strip()
+    tree = out("write-tree", "--missing-ok").strip()
+    parent = out("commit-tree", tree, *(["-p", parent] if parent else []), "-m", f"зеркало баз, часть {i}/{len(batches)}").strip()
 git("update-ref", "refs/heads/master", parent)
 print(f"файлов {len(files)}, коммитов {len(batches)}, {sum(s for _, s in files) / 1e6:.0f} МБ", flush=True)
 
-shas = subprocess.run(["git", "-C", SRC, "rev-list", "--reverse", "master", *(["--not", base] if base else [])],
-                      check=True, capture_output=True, text=True).stdout.split()
+shas = out("rev-list", "--reverse", "master", *(["--not", base] if base else [])).split()
 TMP = "refs/heads/sync-tmp"
-for i, sha in enumerate(shas):
-    # --no-thin: не сжимать относительно файлов, которые есть только на GitFlic (их содержимого у нас нет, а отдельные объекты
-    # GitFlic не отдаёт — «unadvertised object … promisor remote»).
-    git("push", "--no-thin", "-f", REPO, f"{sha}:{TMP}")
-    print(f"отправлено {i + 1}/{len(shas)}", flush=True)
-git("push", "-f", REPO, f"{shas[-1]}:refs/heads/master")
-git("push", REPO, f":{TMP}")
+try:
+    for i, sha in enumerate(shas):
+        # --no-thin: не сжимать относительно файлов, которые есть только на GitFlic (их содержимого у нас нет, а отдельные объекты
+        # GitFlic не отдаёт — «unadvertised object … promisor remote»).
+        git("push", "--no-thin", "-f", REPO, f"{sha}:{TMP}")
+        print(f"отправлено {i + 1}/{len(shas)}", flush=True)
+    git("push", "-f", REPO, f"{shas[-1]}:refs/heads/master")
+except Exception as e:
+    # Защита от «застывших» баз (12.12: GitFlic был полон и часами раздавал утренние базы — программы берут первый ответивший
+    # источник). Ставим на master крошечный коммит без баз (несколько КБ — пролезает и в полный репозиторий): программы получат
+    # «нет файла» и сами пойдут на Яндекс/GitHub за свежим. Родитель — прежний полный коммит, чтобы следующая заливка не слала всё.
+    status(f"заливка в GitFlic не прошла ({e}) — ставлю пустое зеркало, программы уйдут на Яндекс")
+    try:
+        blob = subprocess.run(["git", "-C", SRC, "hash-object", "-w", "--stdin"], check=True, capture_output=True,
+                              input="Зеркало баз DIC временно обновляется. Программы берут файлы с Яндекса и GitHub.\n".encode("utf-8")).stdout.decode().strip()
+        tree = subprocess.run(["git", "-C", SRC, "mktree"], input=f"100644 blob {blob}\tREADME.md\n".encode(), check=True,
+                              capture_output=True).stdout.decode().strip()
+        fs = out("commit-tree", tree, *(["-p", base] if base else []), "-m", FAILSAFE).strip()
+        git("push", "--no-thin", "-f", REPO, f"{fs}:refs/heads/master")
+        status("пустое зеркало поставлено")
+    except Exception as e2:
+        status(f"и пустое зеркало поставить не удалось: {e2}")
+    sys.exit(1)
+subprocess.run(["git", "-C", SRC, "push", "-q", REPO, f":{TMP}"])
 print("master на GitFlic переключён на новую вершину", flush=True)
+if total > WARN:
+    status(f"GitFlic почти полон: залито ~{total / 1e9:.2f} ГБ из 4 (порог {WARN / 1e9:.1f}). Пора пересоздать проект (5 минут).")

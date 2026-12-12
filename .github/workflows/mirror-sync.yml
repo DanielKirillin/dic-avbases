@@ -61,6 +61,7 @@ jobs:
           echo "файлов: $(find out -type f | wc -l), объём: $(du -sh out | cut -f1)"
       - name: Залить в GitFlic
         # 08.12 (Даниил: «GitFlic»): бесплатное российское зеркало, первый источник для программ. Сбой не мешает Яндексу.
+        id: gf
         continue-on-error: true
         env:
           GF_KEY: ${{ secrets.GITFLIC_SSH_KEY }}
@@ -83,3 +84,11 @@ jobs:
           curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null
           rclone copy out yc:dic-avbases --checksum --s3-no-check-bucket --transfers 8 --stats-one-line -v
           rclone check out yc:dic-avbases --one-way --s3-no-check-bucket
+      - name: Проверить GitFlic
+        # 12.12: сбои GitFlic два дня шли молча (шаг continue-on-error → запуск «success»), а GitFlic раздавал застывшие базы.
+        # Теперь запуск краснеет (и GitHub шлёт письмо), если заливка не прошла или проект подходит к лимиту 4 ГБ. Яндекс к этому моменту залит.
+        if: always()
+        run: |
+          if [ -s gf_status.txt ]; then echo "::warning::$(cat gf_status.txt | tr '\n' ' ')"; cat gf_status.txt; exit 1; fi
+          if [ "${{ steps.gf.outcome }}" = "failure" ]; then echo "::warning::заливка в GitFlic упала"; exit 1; fi
+          echo "GitFlic в порядке"
