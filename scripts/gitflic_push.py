@@ -108,7 +108,9 @@ else:
 shas = subprocess.run(["git", "-C", SRC, "rev-list", "--reverse", "master"], check=True, capture_output=True, text=True).stdout.split()
 TMP = "refs/heads/sync-tmp"
 for i, sha in enumerate(shas):
-    git("push", "-f", REPO, f"{sha}:{TMP}")
+    # --no-thin: не сжимать новое относительно файлов, которые есть только на GitFlic. Их содержимого у нас нет (blob:none), а GitFlic
+    # отдельные объекты не отдаёт («unadvertised object … promisor remote», 12.12) — без этого push падал на изменившихся списках.
+    git("push", "--no-thin", "-f", REPO, f"{sha}:{TMP}")
     print(f"отправлено {i + 1}/{len(shas)}", flush=True)
 git("push", "-f", REPO, f"{shas[-1]}:refs/heads/master")
 git("push", REPO, f":{TMP}")
