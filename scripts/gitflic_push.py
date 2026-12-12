@@ -78,8 +78,22 @@ for i, b in enumerate(batches, 1):
         git("add", "--", *b[k:k + 200])
     git("commit", "-qm", f"зеркало баз, часть {i}/{len(batches)}")
 print(f"файлов {len(files)}, коммитов {len(batches)}, {sum(s for _, s in files) / 1e6:.0f} МБ")
-# лимит GitFlic — 100 МБ на одну отправку (pack), поэтому коммиты уходят по одному: первый с -f, дальше дописываются
+# лимит GitFlic — 100 МБ на одну отправку (pack), поэтому коммиты уходят по одному.
+# 12.12: раньше первый коммит сразу заменял master (-f), и git не знал, что уже лежит на GitFlic, — каждый запуск заново слал все
+# ~1,2 ГБ, а старые копии GitFlic не удаляет: за 4 дня репозиторий упёрся в 4 ГБ, master остался недозалитым (часть 14/15, 404 на базы).
+# Теперь: (1) забираем вершину нынешнего master (--depth=1) — неизменившиеся файлы git больше не шлёт, уходят только новые;
+# (2) коммиты копятся в отдельной ветке sync-tmp; (3) master переключается на готовую вершину одним шагом в самом конце —
+# сбой посередине больше не оставляет зеркало наполовину пустым; (4) sync-tmp удаляется.
+try:
+    subprocess.run(["git", "-C", SRC, "fetch", "-q", "--depth=1", REPO, "master"], check=True, timeout=1800)
+    print("с GitFlic взята нынешняя вершина master — отправятся только изменившиеся файлы", flush=True)
+except Exception as e:
+    print("вершину master с GitFlic взять не удалось (пустой репозиторий?) — шлём всё:", e, flush=True)
 shas = subprocess.run(["git", "-C", SRC, "rev-list", "--reverse", "master"], check=True, capture_output=True, text=True).stdout.split()
+TMP = "refs/heads/sync-tmp"
 for i, sha in enumerate(shas):
-    git("push", *(["-f"] if i == 0 else []), REPO, f"{sha}:refs/heads/master")
+    git("push", "-f", REPO, f"{sha}:{TMP}")
     print(f"отправлено {i + 1}/{len(shas)}", flush=True)
+git("push", "-f", REPO, f"{shas[-1]}:refs/heads/master")
+git("push", REPO, f":{TMP}")
+print("master на GitFlic переключён на новую вершину", flush=True)
