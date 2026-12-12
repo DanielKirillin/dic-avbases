@@ -12,7 +12,7 @@ dic_pc_update.json. Дубликат pc-app/DICAntivirus_Setup.exe не клад
 import hashlib, json, os, subprocess, sys
 
 SRC, REPO = sys.argv[1], sys.argv[2]
-LIMIT = 90 * 1024 * 1024
+LIMIT = int(os.environ.get("GF_LIMIT_MB", "90")) * 1024 * 1024   # GF_LIMIT_MB — только для проверки на малых файлах
 
 def git(*a):
     subprocess.run(["git", "-C", SRC, *a], check=True)
@@ -101,10 +101,25 @@ if lr.stdout.strip():
 else:
     print("на GitFlic ещё нет master — первая заливка, шлём всё", flush=True)
 
+# Каждый коммит — ПОЛНЫЙ набор: дерево вершины GitFlic + уже залитые части с изменениями. git сравнивает новый коммит только с прямым
+# родителем; если в родителе нет файлов следующих частей, он шлёт их заново (12.12: изменился 1 файл из 116, а ушло ~0,8 ГБ).
+# Содержимого старых файлов у нас нет (blob:none) — поэтому read-tree / write-tree --missing-ok и commit-tree вручную.
+if base:
+    git("read-tree", base)
+keep = {p for p, _ in files}
+parent = base
 for i, b in enumerate(batches, 1):
     for k in range(0, len(b), 200):
         git("add", "--", *b[k:k + 200])
-    git("commit", "-qm", f"зеркало баз, часть {i}/{len(batches)}")
+    if i == len(batches):   # в последней части — убрать то, чего в новом наборе нет (старые части установщика и т.п.)
+        gone = [p for p in subprocess.run(["git", "-C", SRC, "ls-files"], check=True, capture_output=True, text=True).stdout.splitlines() if p not in keep]
+        for k in range(0, len(gone), 200):
+            git("rm", "-q", "--cached", "--", *gone[k:k + 200])
+        if gone: print("убрано с GitFlic:", len(gone), "файлов", flush=True)
+    tree = subprocess.run(["git", "-C", SRC, "write-tree", "--missing-ok"], check=True, capture_output=True, text=True).stdout.strip()
+    parent = subprocess.run(["git", "-C", SRC, "commit-tree", tree, *(["-p", parent] if parent else []), "-m", f"зеркало баз, часть {i}/{len(batches)}"],
+                            check=True, capture_output=True, text=True).stdout.strip()
+git("update-ref", "refs/heads/master", parent)
 print(f"файлов {len(files)}, коммитов {len(batches)}, {sum(s for _, s in files) / 1e6:.0f} МБ", flush=True)
 
 shas = subprocess.run(["git", "-C", SRC, "rev-list", "--reverse", "master", *(["--not", base] if base else [])],
