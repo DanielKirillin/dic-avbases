@@ -73,43 +73,46 @@ if cur:
 git("init", "-q", "-b", "master")
 git("config", "user.name", "DIC mirror"); git("config", "user.email", "mirror@dicplay.local")
 git("config", "core.autocrlf", "false")
-for i, b in enumerate(batches, 1):
-    for k in range(0, len(b), 200):
-        git("add", "--", *b[k:k + 200])
-    git("commit", "-qm", f"зеркало баз, часть {i}/{len(batches)}")
-print(f"файлов {len(files)}, коммитов {len(batches)}, {sum(s for _, s in files) / 1e6:.0f} МБ")
-# лимит GitFlic — 100 МБ на одну отправку (pack), поэтому коммиты уходят по одному.
-# 12.12: раньше первый коммит сразу заменял master (-f), и git не знал, что уже лежит на GitFlic, — каждый запуск заново слал все
-# ~1,2 ГБ, а старые копии GitFlic не удаляет: за 4 дня репозиторий упёрся в 4 ГБ, master остался недозалитым (часть 14/15, 404 на базы).
-# Теперь: (1) забираем вершину нынешнего master (--depth=1) — неизменившиеся файлы git больше не шлёт, уходят только новые;
-# (2) коммиты копятся в отдельной ветке sync-tmp; (3) master переключается на готовую вершину одним шагом в самом конце —
-# сбой посередине больше не оставляет зеркало наполовину пустым; (4) sync-tmp удаляется.
-# 12.12 (второй прогон): полная вершина — 1,2 ГБ, GitFlic отдаёт ~0,3 МБ/с, fetch не уложился в 30 мин. Берём только коммит и деревья
-# (--filter=blob:none, килобайты): git по ним знает, какие файлы уже лежат на GitFlic, и не шлёт их. Содержимое для этого не нужно.
+
+# 12.12 — почему раньше каждый запуск слал все ~1,2 ГБ: история создавалась с нуля (без связи с тем, что уже на GitFlic), а git пропускает
+# только то, что достижимо от предка новых коммитов. Проверено на самом GitFlic: коммит с тем же деревом, но без родителя — 132 объекта;
+# тот же коммит с родителем = вершина GitFlic — 1 объект, 160 байт. GitFlic старое не удаляет → 4 ГБ за 4 дня.
+# Теперь: (1) с GitFlic берём вершину master без содержимого файлов (--filter=blob:none, килобайты; полная — 1,2 ГБ при ~0,3 МБ/с);
+# (2) новые коммиты продолжают эту историю → уходят только изменившиеся файлы; (3) коммиты копятся в ветке sync-tmp, master
+# переключается одним шагом в конце (сбой посередине не оставляет зеркало пустым); (4) GitFlic не ответил — запуск пропускаем,
+# всё заново не шлём. Дерево каждого коммита собирается с пустого индекса, так что исчезнувшие файлы (старые части) с GitFlic уходят.
 try:
     lr = subprocess.run(["git", "ls-remote", REPO, "refs/heads/master"], capture_output=True, text=True, timeout=300)
 except Exception as e:
     lr = None; print("GitFlic не ответил:", e, flush=True)
 if lr is None or lr.returncode != 0:
-    # 12.12: ssh к gitflic.ru таймаутил, пустой ответ принимался за «master нет» → «шлём всё». Нет ответа — не значит пусто: пропуск.
     print("GitFlic недоступен — этот запуск пропускаем, зеркало остаётся прежним", (lr.stderr.strip()[-200:] if lr else ""), flush=True)
     sys.exit(1)
-has_master = bool(lr.stdout.strip())
-if has_master:
+base = None
+if lr.stdout.strip():
     try:
         subprocess.run(["git", "-C", SRC, "fetch", "-q", "--depth=1", "--filter=blob:none", REPO, "master"], check=True, timeout=900)
-        print("с GitFlic взят список нынешних файлов — отправятся только изменившиеся", flush=True)
+        base = subprocess.run(["git", "-C", SRC, "rev-parse", "FETCH_HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        git("update-ref", "refs/heads/master", base)        # новые коммиты — потомки вершины GitFlic; индекс остаётся пустым
+        print("с GitFlic взята вершина master — отправятся только изменившиеся файлы", flush=True)
     except Exception as e:
-        # Слать всё заново нельзя: GitFlic старое не удаляет, три таких запуска — и снова 4 ГБ. master не тронут — зеркало целое, но вчерашнее.
-        print("список файлов с GitFlic взять не удалось — этот запуск пропускаем, зеркало остаётся прежним:", e, flush=True)
+        print("вершину master с GitFlic взять не удалось — этот запуск пропускаем, зеркало остаётся прежним:", e, flush=True)
         sys.exit(1)
 else:
     print("на GitFlic ещё нет master — первая заливка, шлём всё", flush=True)
-shas = subprocess.run(["git", "-C", SRC, "rev-list", "--reverse", "master"], check=True, capture_output=True, text=True).stdout.split()
+
+for i, b in enumerate(batches, 1):
+    for k in range(0, len(b), 200):
+        git("add", "--", *b[k:k + 200])
+    git("commit", "-qm", f"зеркало баз, часть {i}/{len(batches)}")
+print(f"файлов {len(files)}, коммитов {len(batches)}, {sum(s for _, s in files) / 1e6:.0f} МБ", flush=True)
+
+shas = subprocess.run(["git", "-C", SRC, "rev-list", "--reverse", "master", *(["--not", base] if base else [])],
+                      check=True, capture_output=True, text=True).stdout.split()
 TMP = "refs/heads/sync-tmp"
 for i, sha in enumerate(shas):
-    # --no-thin: не сжимать новое относительно файлов, которые есть только на GitFlic. Их содержимого у нас нет (blob:none), а GitFlic
-    # отдельные объекты не отдаёт («unadvertised object … promisor remote», 12.12) — без этого push падал на изменившихся списках.
+    # --no-thin: не сжимать относительно файлов, которые есть только на GitFlic (их содержимого у нас нет, а отдельные объекты
+    # GitFlic не отдаёт — «unadvertised object … promisor remote»).
     git("push", "--no-thin", "-f", REPO, f"{sha}:{TMP}")
     print(f"отправлено {i + 1}/{len(shas)}", flush=True)
 git("push", "-f", REPO, f"{shas[-1]}:refs/heads/master")
