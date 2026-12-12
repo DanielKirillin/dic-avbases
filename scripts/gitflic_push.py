@@ -86,7 +86,15 @@ print(f"файлов {len(files)}, коммитов {len(batches)}, {sum(s for _
 # сбой посередине больше не оставляет зеркало наполовину пустым; (4) sync-tmp удаляется.
 # 12.12 (второй прогон): полная вершина — 1,2 ГБ, GitFlic отдаёт ~0,3 МБ/с, fetch не уложился в 30 мин. Берём только коммит и деревья
 # (--filter=blob:none, килобайты): git по ним знает, какие файлы уже лежат на GitFlic, и не шлёт их. Содержимое для этого не нужно.
-has_master = bool(subprocess.run(["git", "ls-remote", REPO, "refs/heads/master"], capture_output=True, text=True, timeout=300).stdout.strip())
+try:
+    lr = subprocess.run(["git", "ls-remote", REPO, "refs/heads/master"], capture_output=True, text=True, timeout=300)
+except Exception as e:
+    lr = None; print("GitFlic не ответил:", e, flush=True)
+if lr is None or lr.returncode != 0:
+    # 12.12: ssh к gitflic.ru таймаутил, пустой ответ принимался за «master нет» → «шлём всё». Нет ответа — не значит пусто: пропуск.
+    print("GitFlic недоступен — этот запуск пропускаем, зеркало остаётся прежним", (lr.stderr.strip()[-200:] if lr else ""), flush=True)
+    sys.exit(1)
+has_master = bool(lr.stdout.strip())
 if has_master:
     try:
         subprocess.run(["git", "-C", SRC, "fetch", "-q", "--depth=1", "--filter=blob:none", REPO, "master"], check=True, timeout=900)
