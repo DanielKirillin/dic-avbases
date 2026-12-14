@@ -76,6 +76,9 @@ jobs:
           GF_MODE=installer python3 scripts/gitflic_push.py gfpc git@gitflic.ru:daniilkirillin/dic-pc-app.git || rc=1
           exit $rc
       - name: Залить в Яндекс Облако
+        # 14.12 (Даниил: «пока не надо»): Яндекс отключён за баланс, программы сами идут дальше (GitFlic/GitHub).
+        # Сбой Яндекса больше не краснит запуск и не шлёт писем — письма только про GitFlic.
+        continue-on-error: true
         env:
           RCLONE_CONFIG_YC_TYPE: s3
           RCLONE_CONFIG_YC_PROVIDER: Other
@@ -85,6 +88,8 @@ jobs:
           RCLONE_CONFIG_YC_SECRET_ACCESS_KEY: ${{ secrets.YC_S3_SECRET }}
         run: |
           if [ -z "$RCLONE_CONFIG_YC_ACCESS_KEY_ID" ]; then echo "нет ключа Яндекса — пропускаю"; exit 0; fi
+          code=$(curl -s -o /dev/null -w '%{http_code}' https://storage.yandexcloud.net/dic-avbases/updated.txt || true)
+          if [ "$code" = "403" ]; then echo "::warning::Яндекс Облако закрыто (403 — скорее всего баланс), пропускаю"; exit 0; fi
           curl -fsSL https://rclone.org/install.sh | sudo bash >/dev/null
           rclone copy out yc:dic-avbases --checksum --s3-no-check-bucket --transfers 8 --stats-one-line -v
           rclone check out yc:dic-avbases --one-way --s3-no-check-bucket
