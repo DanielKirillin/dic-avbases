@@ -4170,3 +4170,9 @@ jump.ja7.site
 ja7.site
 androips.com
 everham.tech
+admin.168.bot
+relay.168.bot
+a.168.bot
+auroraex.info
+auroraex.net
+auroraex.top
